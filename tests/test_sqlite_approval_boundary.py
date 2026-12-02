@@ -647,6 +647,78 @@ def test_target_compare_and_update_rolls_back_on_zero_row_update(stack):
         stack["approvals"].is_jti_unused(receipt)
 
 
+def test_sql_failure_after_jti_consumption_rolls_back_target_and_execution(stack):
+    event, receipt, payload, ref = _request(stack, {"status": "approved"})
+    original_row = _read_resource(stack["target"])
+    connection = sqlite3.connect(stack["target"].database_path)
+    try:
+        connection.execute(
+            "CREATE TRIGGER fail_execution_insert "
+            "BEFORE INSERT ON aion_executions "
+            "BEGIN SELECT RAISE(ABORT, 'forced execution insert failure'); END"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    result = _execute(stack, (event, receipt, payload, ref))
+
+    assert result.executed is False
+    assert result.reason == "atomic_target_execution_unavailable"
+    assert _read_resource(stack["target"]) == original_row
+    connection = sqlite3.connect(stack["target"].database_path)
+    try:
+        assert connection.execute(
+            "SELECT count(*) FROM aion_used_jti"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT count(*) FROM aion_executions"
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
+    with pytest.raises(ApprovalError, match="approval_replayed"):
+        stack["approvals"].is_jti_unused(receipt)
+    assert stack["handler_calls"] == []
+    assert stack["channel"]._is_consumed(event) is False
+
+
+def test_consumed_confirmation_without_execution_record_has_no_effect(stack):
+    request = _request(stack, {"status": "approved"})
+    event, receipt, payload, _ = request
+    original_row = _read_resource(stack["target"])
+    consumed, reason = stack["channel"].verify_and_consume(
+        event=event,
+        action=SqliteTargetProvider.ACTION,
+        tool=SqliteTargetProvider.TOOL,
+        session_id="session-1",
+        payload=payload,
+        current_target_version=event.target_version,
+        current_target_hash=event.target_hash,
+        request_id=event.request_id,
+        current_target_ref=event.target_ref,
+        current_expected_generation=event.expected_generation,
+    )
+    assert (consumed, reason) == (True, "ok")
+
+    result = _execute(stack, request)
+
+    assert result.executed is False
+    assert result.reason == "already_used"
+    assert _read_resource(stack["target"]) == original_row
+    connection = sqlite3.connect(stack["target"].database_path)
+    try:
+        assert connection.execute(
+            "SELECT count(*) FROM aion_used_jti"
+        ).fetchone()[0] == 0
+        assert connection.execute(
+            "SELECT count(*) FROM aion_executions"
+        ).fetchone()[0] == 0
+    finally:
+        connection.close()
+    assert stack["approvals"].is_jti_unused(receipt) is True
+    assert stack["handler_calls"] == []
+
+
 def test_target_provider_stays_disabled_if_environment_changes(stack, monkeypatch):
     event, receipt, payload, ref = _request(stack, {"status": "approved"})
     monkeypatch.setenv("AION_ENV", "production")
@@ -846,6 +918,59 @@ def test_target_provider_rechecks_file_identity_after_connect(
     with pytest.raises(RuntimeError, match="target_database_identity_changed"):
         target.snapshot(SqliteTargetProvider.ACTION, ref)
     assert calls == 1
+
+
+def test_target_provider_fails_closed_without_proc_self_fd(tmp_path, monkeypatch):
+    monkeypatch.setenv("AION_ENV", "test")
+    database_path = tmp_path / "unsupported-platform.sqlite"
+    original_isdir = os.path.isdir
+
+    def hide_proc_self_fd(path):
+        if os.fspath(path) == "/proc/self/fd":
+            return False
+        return original_isdir(path)
+
+    monkeypatch.setattr(os.path, "isdir", hide_proc_self_fd)
+    with pytest.raises(
+        RuntimeError, match="safe SQLite descriptor binding requires /proc/self/fd"
+    ):
+        SqliteTargetProvider(database_path)
+    assert database_path.exists() is False
+
+
+def test_target_initialization_rolls_back_and_releases_lock_for_bad_metadata(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("AION_ENV", "test")
+    database_path = tmp_path / "malformed-metadata.sqlite"
+    target = SqliteTargetProvider(database_path)
+    _seed_resource(target)
+
+    connection = sqlite3.connect(database_path)
+    try:
+        connection.execute("ALTER TABLE aion_meta RENAME TO aion_meta_original")
+        connection.execute(
+            "CREATE TABLE aion_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        connection.execute("DELETE FROM aion_resource_generations")
+        connection.commit()
+    finally:
+        connection.close()
+
+    with pytest.raises(sqlite3.OperationalError, match="no such column: key"):
+        SqliteTargetProvider(database_path)
+
+    connection = sqlite3.connect(
+        database_path, timeout=0.1, isolation_level=None
+    )
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        assert connection.execute(
+            "SELECT count(*) FROM aion_resource_generations"
+        ).fetchone()[0] == 0
+        connection.execute("ROLLBACK")
+    finally:
+        connection.close()
 
 
 @pytest.mark.parametrize("race_connection", [1, 2])

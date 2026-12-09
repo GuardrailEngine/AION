@@ -1,6 +1,6 @@
 # AION v0.2.0 — Proposed release notes
 
-**Status: local draft for owner review only. No GitHub release was published and no tag was created.**
+**Status: Published v0.2.0 release. Approved by owner.**
 
 ## What changed
 
@@ -28,4 +28,4 @@ These results are evidence for the exercised Linux sandbox and test cases only; 
 
 ## Release status
 
-This file is a local draft for owner review. Do not publish a release or create a tag until the owner approves these notes.
+Tag: v0.2.0 on security/local-test-approval-sqlite

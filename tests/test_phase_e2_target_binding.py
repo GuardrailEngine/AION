@@ -7,6 +7,7 @@ from aion.agency.gateway import AgencyGateway
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel, hash_payload
 from aion.target.filesystem_authority import FileSystemTargetAuthority, TargetRef
+from tests.audit_support import new_audit_chain
 
 
 def test_confirmation_channel_rejects_target_drift_and_identity_mismatch():
@@ -37,7 +38,9 @@ def test_execution_boundary_requires_target_ref_and_authority():
         "action", "tool", "s1", payload={"path": "resource.txt"},
         target_ref="resource.txt", target_version="V1", target_hash="H1",
     )
-    boundary = ExecutionBoundary(channel, ToolRegistry())
+    boundary = ExecutionBoundary(
+        channel, ToolRegistry(), audit_sink=new_audit_chain()
+    )
     parameters = inspect.signature(boundary.execute).parameters
     assert "target_ref" in parameters
     assert "current_target_version" not in parameters

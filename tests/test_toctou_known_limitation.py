@@ -6,6 +6,7 @@ from pathlib import Path
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
 from aion.target.filesystem_authority import FileSystemTargetAuthority, TargetRef
+from tests.audit_support import new_audit_chain
 
 
 class _MutatingAfterSnapshotAuthority:
@@ -49,7 +50,9 @@ def test_toctou_path_refuses_dispatch_when_atomicity_is_unavailable(tmp_path):
         lambda body: observed_by_tool.append(Path(body["path"]).read_bytes()),
     )
     mutating_authority = _MutatingAfterSnapshotAuthority(path, content_b)
-    boundary = ExecutionBoundary(channel, registry, mutating_authority)
+    boundary = ExecutionBoundary(
+        channel, registry, mutating_authority, audit_sink=new_audit_chain()
+    )
 
     result = boundary.execute(
         event, "read_file", "filesystem-reader", "session-1", payload,

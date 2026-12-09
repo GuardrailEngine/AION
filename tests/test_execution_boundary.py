@@ -8,6 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
+from tests.audit_support import new_audit_chain
 
 
 def _make_registry():
@@ -25,7 +26,7 @@ def _make_registry():
 def test_channel_issued_event_does_not_prove_external_approval():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = {"path": "file_A.txt"}
     event = channel.issue("delete_file", "filesystem", "s1", payload=payload)
 
@@ -39,7 +40,7 @@ def test_channel_issued_event_does_not_prove_external_approval():
 def test_payload_mutation_rejected_before_fail_closed_gate():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     event = channel.issue(
         "delete_file", "filesystem", "s1", payload={"path": "file_A.txt"}
     )
@@ -56,7 +57,7 @@ def test_payload_mutation_rejected_before_fail_closed_gate():
 def test_unknown_tool_rejected():
     channel = ConfirmationChannel()
     registry, _ = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     event = channel.issue("delete_file", "unknown_tool", "s1", payload={"path": "x"})
 
     result = boundary.execute(event, "delete_file", "unknown_tool", "s1", {"path": "x"})
@@ -68,7 +69,7 @@ def test_unknown_tool_rejected():
 def test_action_mismatch_rejected():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = {"path": "file_A.txt"}
     event = channel.issue("delete_file", "filesystem", "s1", payload=payload)
 
@@ -84,7 +85,7 @@ def test_registered_tool_is_not_called_when_external_proof_is_unavailable():
     registry = ToolRegistry()
     calls = []
     registry.register("failing_tool", lambda payload: calls.append(payload))
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = {"x": 1}
     event = channel.issue("run", "failing_tool", "s1", payload=payload)
 
@@ -98,7 +99,7 @@ def test_registered_tool_is_not_called_when_external_proof_is_unavailable():
 def test_unverified_execution_attempt_does_not_consume_event_or_dispatch():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = {"path": "file_A.txt"}
     event = channel.issue("delete_file", "filesystem", "s1", payload=payload)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 from aion.binding import ActionBinding, register_binding
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
+from tests.audit_support import new_audit_chain
 
 
 def test_boundary_does_not_run_tracer_or_tool_without_external_proof():
@@ -13,7 +14,7 @@ def test_boundary_does_not_run_tracer_or_tool_without_external_proof():
     registry = ToolRegistry()
     calls = []
     registry.register("filesystem", lambda payload: calls.append(payload))
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = {"path": "file_A.txt", "owner": "alice"}
     event = channel.issue(action, "filesystem", "s1", payload=payload)
 
@@ -30,7 +31,7 @@ def test_boundary_refuses_non_dict_payload_without_dispatch():
     registry = ToolRegistry()
     calls = []
     registry.register("list_processor", lambda payload: calls.append(payload))
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     payload = ["file_A.txt", "file_B.txt"]
     event = channel.issue("list-action", "list_processor", "s1", payload=payload)
 

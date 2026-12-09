@@ -18,6 +18,7 @@ from aion.binding import (
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel, hash_payload
 from aion_core import AuditLog, Pipeline, StubProvider, execute_decision
+from tests.audit_support import new_audit_chain
 
 
 class CustomMapping(UserDict):
@@ -148,7 +149,7 @@ def test_payload_type_matrix_separates_hashing_wrapping_and_observability():
         return "ok"
 
     registry.register("dict-tool", dict_tool)
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     dict_payload = {"path": "a.txt", "owner": "alice"}
     dict_event = channel.issue(
         "phase_c_dict", "dict-tool", "s1", payload=dict_payload

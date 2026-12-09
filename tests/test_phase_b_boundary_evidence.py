@@ -13,6 +13,7 @@ from aion.binding import TracingRow
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel, hash_payload
 from aion_core import AuditLog, Pipeline, StubProvider, execute_decision
+from tests.audit_support import new_audit_chain
 
 
 class CustomMapping(UserDict):
@@ -127,7 +128,7 @@ def test_tool_registry_dispatch_is_tool_keyed_while_confirmation_checks_action_a
     """The boundary checks both fields, but registry lookup itself is tool-only."""
     registry, calls = _registry_with_recorder()
     channel = ConfirmationChannel()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
 
     first = channel.issue("action-a", "tool-a", "s1", payload={"x": 1})
     first_result = boundary.execute(first, "action-a", "tool-a", "s1", {"x": 1})
@@ -183,7 +184,7 @@ def test_non_dict_mapping_bypasses_tracing_wrapper_in_boundary():
 
     registry.register("mapping-tool", tool)
     channel = ConfirmationChannel()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     event = channel.issue(
         "mapping-action",
         "mapping-tool",

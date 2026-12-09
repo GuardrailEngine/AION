@@ -14,8 +14,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from aion.approval_authority import ApprovalAuthority, OwnerApprovalSigner
+from aion.audit_chain import AuditChain
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
-from aion.execution.channel import ConfirmationChannel
+from aion.execution.durable_channel import SqliteConfirmationChannel
 from aion.target.sqlite_outbox import SqliteOutboxTargetProvider
 
 _TEST_SEED = bytes.fromhex(
@@ -110,15 +111,21 @@ def stack(tmp_path):
     signer = OwnerApprovalSigner(private_path, authority)
     target = SqliteOutboxTargetProvider(tmp_path / "target.sqlite")
     _seed_resource(target)
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     handler_calls = []
     registry.register(SqliteOutboxTargetProvider.TOOL, lambda data: handler_calls.append(data))
     boundary = ExecutionBoundary(
-        channel, registry, target_authority=target, approval_provider=authority
+        channel,
+        registry,
+        target_authority=target,
+        approval_provider=authority,
+        audit_sink=audit_sink,
     )
     return {
         "authority": authority,
+        "audit_sink": audit_sink,
         "boundary": boundary,
         "channel": channel,
         "handler_calls": handler_calls,
@@ -393,6 +400,7 @@ def test_pinned_owner_key_accepts_production_update_when_configured(stack):
         stack["boundary"].registry,
         target_authority=target,
         approval_provider=authority,
+        audit_sink=stack["audit_sink"],
     )
 
     result = boundary.execute(

@@ -3,6 +3,7 @@ from __future__ import annotations
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
 from aion.target.filesystem_authority import FileSystemTargetAuthority, TargetRef
+from tests.audit_support import new_audit_chain
 
 
 def _setup_tool():
@@ -32,7 +33,9 @@ def test_unchanged_target_still_refuses_without_atomic_handler(tmp_path):
         {"path": str(path)},
     )
 
-    result = ExecutionBoundary(channel, registry, authority).execute(
+    result = ExecutionBoundary(
+        channel, registry, authority, audit_sink=new_audit_chain()
+    ).execute(
         event, "read_file", "filesystem-tool", "session-1", {"path": str(path)},
         target_ref=target_ref,
     )
@@ -56,7 +59,9 @@ def test_changed_target_refuses_before_atomicity_gate(tmp_path):
     )
     path.write_bytes(b"changed")
 
-    result = ExecutionBoundary(channel, registry, authority).execute(
+    result = ExecutionBoundary(
+        channel, registry, authority, audit_sink=new_audit_chain()
+    ).execute(
         event, "update_file", "filesystem-tool", "session-1", {"path": str(path)},
         target_ref=target_ref,
     )
@@ -74,7 +79,9 @@ def test_bound_target_ref_is_required():
         target_ref="resource.txt", target_version="v1", target_hash="h1",
     )
 
-    result = ExecutionBoundary(channel, registry, FileSystemTargetAuthority()).execute(
+    result = ExecutionBoundary(
+        channel, registry, FileSystemTargetAuthority(), audit_sink=new_audit_chain()
+    ).execute(
         event, "read_file", "filesystem-tool", "session-1", payload,
     )
     assert result.executed is False
@@ -91,7 +98,9 @@ def test_bound_target_authority_is_required():
         target_ref=target_ref.path, target_version="v1", target_hash="h1",
     )
 
-    result = ExecutionBoundary(channel, registry).execute(
+    result = ExecutionBoundary(
+        channel, registry, audit_sink=new_audit_chain()
+    ).execute(
         event, "read_file", "filesystem-tool", "session-1", payload,
         target_ref=target_ref,
     )
@@ -116,7 +125,9 @@ def test_different_target_identity_is_rejected(tmp_path):
         target_hash=snapshot_a.content_hash,
     )
 
-    result = ExecutionBoundary(channel, registry, authority).execute(
+    result = ExecutionBoundary(
+        channel, registry, authority, audit_sink=new_audit_chain()
+    ).execute(
         event, "read_file", "filesystem-tool", "session-1", {"path": str(path_a)},
         target_ref=ref_b,
     )
@@ -135,7 +146,7 @@ def test_missing_target_refuses_without_tool_call(tmp_path):
     )
 
     result = ExecutionBoundary(
-        channel, registry, FileSystemTargetAuthority()
+        channel, registry, FileSystemTargetAuthority(), audit_sink=new_audit_chain()
     ).execute(
         event, "read_file", "filesystem-tool", "session-1",
         {"path": target_ref.path}, target_ref=target_ref,

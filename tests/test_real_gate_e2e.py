@@ -11,6 +11,7 @@ from aion.agency.real_gate_adapter import make_evaluator, map_request_for_real_g
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
 from aion.target.filesystem_authority import FileSystemTargetAuthority, TargetRef
+from tests.audit_support import new_audit_chain
 from tests.fixtures_core import (
     make_constitution,
     make_critique,
@@ -45,7 +46,7 @@ def test_real_gate_evaluator_uses_canonical_core_types():
 def test_real_gate_e2e_fails_closed_without_external_approval():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     gateway = AgencyGateway(channel, make_evaluator())
     decision = gateway.route(_make_real_gate_request())
     assert decision.is_action is True
@@ -67,7 +68,9 @@ def test_real_gate_target_bound_path_fails_closed_when_non_atomic(tmp_path):
     target_ref = TargetRef(str(path))
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry, FileSystemTargetAuthority())
+    boundary = ExecutionBoundary(
+        channel, registry, FileSystemTargetAuthority(), audit_sink=new_audit_chain()
+    )
     gateway = AgencyGateway(
         channel, make_evaluator(), target_authority=FileSystemTargetAuthority()
     )

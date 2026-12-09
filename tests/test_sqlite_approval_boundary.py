@@ -12,8 +12,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from aion.audit_chain import AuditChain
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
-from aion.execution.channel import ConfirmationChannel
+from aion.execution.durable_channel import SqliteConfirmationChannel
 from aion.execution.local_test_approval import (
     ApprovalError,
     LocalTestApprovalProvider,
@@ -68,7 +69,8 @@ def stack(tmp_path, monkeypatch):
     target = SqliteTargetProvider(tmp_path / "target.sqlite")
     _seed_resource(target)
     approvals = LocalTestApprovalProvider(tmp_path / "approval-jti.sqlite")
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     handler_calls = []
     registry.register("sqlite_target", lambda data: handler_calls.append(data))
@@ -77,9 +79,11 @@ def stack(tmp_path, monkeypatch):
         registry,
         target_authority=target,
         approval_provider=approvals,
+        audit_sink=audit_sink,
     )
     return {
         "approvals": approvals,
+        "audit_sink": audit_sink,
         "boundary": boundary,
         "channel": channel,
         "handler_calls": handler_calls,
@@ -298,6 +302,7 @@ def test_sqlite_target_without_real_or_test_approval_remains_closed(stack):
         stack["channel"],
         stack["boundary"].registry,
         target_authority=stack["target"],
+        audit_sink=stack["audit_sink"],
     )
 
     result = boundary.execute(
@@ -321,7 +326,8 @@ def test_approval_and_target_providers_cannot_share_the_same_database(tmp_path, 
     target = SqliteTargetProvider(tmp_path / "shared.sqlite")
     _seed_resource(target)
     approvals = LocalTestApprovalProvider(tmp_path / "shared.sqlite")
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     registry.register("sqlite_target", lambda payload: None)
     ref = target.ref("resource-1")
@@ -339,7 +345,7 @@ def test_approval_and_target_providers_cannot_share_the_same_database(tmp_path, 
     )
     receipt = approvals.issue_test_approval(event, payload)
     result = ExecutionBoundary(
-        channel, registry, target, approvals
+        channel, registry, target, approvals, audit_sink=audit_sink
     ).execute(
         event,
         SqliteTargetProvider.ACTION,
@@ -797,7 +803,8 @@ def test_hard_link_between_target_and_approval_store_is_detected(tmp_path, monke
     approvals = LocalTestApprovalProvider(hard_link)
     assert target.database_identity == approvals.store_identity
 
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     registry.register("sqlite_target", lambda payload: None)
     ref = target.ref("resource-1")
@@ -815,7 +822,11 @@ def test_hard_link_between_target_and_approval_store_is_detected(tmp_path, monke
     )
     receipt = approvals.issue_test_approval(event, payload)
     result = ExecutionBoundary(
-        channel, registry, target_authority=target, approval_provider=approvals
+        channel,
+        registry,
+        target_authority=target,
+        approval_provider=approvals,
+        audit_sink=audit_sink,
     ).execute(
         event,
         SqliteTargetProvider.ACTION,
@@ -993,8 +1004,14 @@ def test_descriptor_binding_rejects_swap_during_sqlite_connect(
         nonlocal connect_calls
         database_string = os.fspath(database)
         if database_string.startswith("file:/proc/self/fd/"):
-            connect_calls += 1
-            if connect_calls == race_connection:
+            descriptor = int(database_string.split("/proc/self/fd/", 1)[1].split("?", 1)[0])
+            file_stat = os.fstat(descriptor)
+            if (file_stat.st_dev, file_stat.st_ino) == target.database_identity:
+                connect_calls += 1
+            if connect_calls == race_connection and (
+                file_stat.st_dev,
+                file_stat.st_ino,
+            ) == target.database_identity:
                 os.replace(target_path, parked_path)
                 os.replace(replacement_path, target_path)
                 try:
@@ -1054,6 +1071,7 @@ def test_copied_database_rejects_original_receipt_without_effect(stack, tmp_path
         stack["boundary"].registry,
         target_authority=clone,
         approval_provider=stack["approvals"],
+        audit_sink=stack["audit_sink"],
     )
     result = clone_boundary.execute(
         event,

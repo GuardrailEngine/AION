@@ -90,12 +90,55 @@ class LocalTestApprovalProvider:
         )
         self._key = secrets.token_bytes(32)
         self._lock = threading.RLock()
-        self._connection = sqlite3.connect(
-            self.store_path,
-            timeout=10,
-            isolation_level=None,
-            check_same_thread=False,
-        )
+        if self.store_path == ":memory:":
+            self._connection = sqlite3.connect(
+                self.store_path,
+                timeout=10,
+                isolation_level=None,
+                check_same_thread=False,
+            )
+        else:
+            if not os.path.isdir("/proc/self/fd"):
+                raise RuntimeError("safe SQLite descriptor binding requires /proc/self/fd")
+            flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                descriptor = os.open(
+                    self.store_path, flags | os.O_CREAT | os.O_EXCL, 0o600
+                )
+            except FileExistsError:
+                descriptor = os.open(self.store_path, flags)
+            connection: sqlite3.Connection | None = None
+            try:
+                os.fchmod(descriptor, 0o600)
+                file_stat = os.fstat(descriptor)
+                self.store_identity = file_stat.st_dev, file_stat.st_ino
+                connection = sqlite3.connect(
+                    f"file:/proc/self/fd/{descriptor}?mode=rw",
+                    timeout=10,
+                    isolation_level=None,
+                    check_same_thread=False,
+                    uri=True,
+                )
+                self._connection = connection
+                current_stat = os.stat(self.store_path)
+                if (current_stat.st_dev, current_stat.st_ino) != self.store_identity:
+                    raise RuntimeError("approval_database_identity_changed")
+                main_path = next(
+                    (
+                        row[2]
+                        for row in connection.execute("PRAGMA database_list")
+                        if row[1] == "main"
+                    ),
+                    None,
+                )
+                if main_path is None or os.path.realpath(main_path) != self.store_path:
+                    raise RuntimeError("approval_database_identity_changed")
+            except Exception:
+                if connection is not None:
+                    connection.close()
+                raise
+            finally:
+                os.close(descriptor)
         self._connection.execute("PRAGMA busy_timeout = 10000")
         self._connection.execute(
             """CREATE TABLE IF NOT EXISTS issued_jti (
@@ -105,9 +148,6 @@ class LocalTestApprovalProvider:
                 expires_at INTEGER NOT NULL
             )"""
         )
-        if self.store_path != ":memory:":
-            file_stat = os.stat(self.store_path)
-            self.store_identity = file_stat.st_dev, file_stat.st_ino
 
     @staticmethod
     def _require_test_environment() -> None:

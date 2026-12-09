@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -1077,3 +1078,73 @@ def test_copied_database_rejects_original_receipt_without_effect(stack, tmp_path
             assert connection.execute(
                 "SELECT count(*) FROM aion_used_jti"
             ).fetchone()[0] == 0
+
+
+def test_legacy_sqlite_files_create_and_reopen_owner_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("AION_ENV", "test")
+    target_path = str((tmp_path / "legacy-target.sqlite").resolve())
+    approval_path = str((tmp_path / "legacy-approval.sqlite").resolve())
+    real_open = os.open
+    creation_observations = {}
+
+    def observe_open(path, flags, *args, **kwargs):
+        descriptor = real_open(path, flags, *args, **kwargs)
+        canonical = os.path.realpath(os.fspath(path))
+        if canonical in {target_path, approval_path} and flags & os.O_CREAT:
+            mode_argument = args[0] if args else kwargs.get("mode")
+            creation_observations[canonical] = (
+                bool(flags & os.O_EXCL),
+                mode_argument,
+                stat.S_IMODE(os.fstat(descriptor).st_mode),
+            )
+        return descriptor
+
+    monkeypatch.setattr(os, "open", observe_open)
+    real_connect = sqlite3.connect
+    modes_at_connect = []
+
+    def observe_connect(database, *args, **kwargs):
+        database_value = os.fspath(database)
+        if database_value.startswith("file:/proc/self/fd/"):
+            descriptor = int(
+                database_value.split("/proc/self/fd/", 1)[1].split("?", 1)[0]
+            )
+            opened_path = os.path.realpath(f"/proc/self/fd/{descriptor}")
+            assert opened_path in {target_path, approval_path}
+            modes_at_connect.append(
+                (opened_path, stat.S_IMODE(os.fstat(descriptor).st_mode))
+            )
+        else:
+            raise AssertionError("file-backed SQLite must use its verified descriptor")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", observe_connect)
+    previous_umask = os.umask(0o022)
+    try:
+        target = SqliteTargetProvider(target_path)
+        approvals = LocalTestApprovalProvider(approval_path)
+    finally:
+        os.umask(previous_umask)
+    assert target.database_path == target_path
+
+    assert creation_observations == {
+        target_path: (True, 0o600, 0o600),
+        approval_path: (True, 0o600, 0o600),
+    }
+    assert stat.S_IMODE(os.stat(target_path).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(approval_path).st_mode) == 0o600
+
+    os.chmod(target_path, 0o644)
+    os.chmod(approval_path, 0o644)
+    reopened_target = SqliteTargetProvider(target_path)
+    reopened_approvals = LocalTestApprovalProvider(approval_path)
+    try:
+        assert reopened_target.database_id == target.database_id
+        assert stat.S_IMODE(os.stat(target_path).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(approval_path).st_mode) == 0o600
+        assert len(modes_at_connect) >= 4
+        assert {path for path, _ in modes_at_connect} == {target_path, approval_path}
+        assert all(mode == 0o600 for _, mode in modes_at_connect)
+    finally:
+        reopened_approvals.close()
+        approvals.close()

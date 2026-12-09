@@ -10,12 +10,21 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from aion.approval_authority import (
+    ApprovalAuthority,
+    ApprovalAuthorityError,
+    SignedApprovalReceipt,
+)
 from aion.execution.channel import ConfirmationChannel, ConfirmationEvent
 from aion.execution.local_test_approval import (
     ApprovalReceipt,
     LocalTestApprovalProvider,
 )
 from aion.target.sqlite_authority import SqliteTargetProvider, SqliteTargetRef
+from aion.target.sqlite_outbox import (
+    SqliteOutboxTargetProvider,
+    SqliteOutboxTargetRef,
+)
 
 
 @dataclass
@@ -49,9 +58,11 @@ class ExecutionBoundary:
     """Validate event provenance and refuse every unsupported dispatch.
 
     Only an exact ``LocalTestApprovalProvider`` + ``SqliteTargetProvider`` pair
-    can enter the test path, and both providers independently require
-    ``AION_ENV=test``. That path performs the fixed SQLite operation directly
-    and never calls a tool registered in ``ToolRegistry``.
+    can enter the test path. The production signed path additionally requires
+    an exact ``ApprovalAuthority`` using the repository-pinned key and an exact
+    ``SqliteOutboxTargetProvider``. Both paths perform the fixed SQLite
+    operation directly and never call a tool registered in ``ToolRegistry``;
+    unsupported combinations fail closed.
     """
 
     def __init__(
@@ -171,6 +182,100 @@ class ExecutionBoundary:
             )
         return ExecutionResult(True, outcome.reason, outcome.payload)
 
+    def _execute_sqlite_production_path(
+        self,
+        event: ConfirmationEvent,
+        action: str,
+        tool: str,
+        session_id: str,
+        payload: Any,
+        target_ref: Any,
+        approval_receipt: SignedApprovalReceipt | None,
+    ) -> ExecutionResult:
+        if type(self.target_authority) is not SqliteOutboxTargetProvider:
+            return ExecutionResult(False, "atomic_target_execution_unavailable")
+        if type(self.approval_provider) is not ApprovalAuthority:
+            return ExecutionResult(False, "external_approval_unavailable")
+        if type(target_ref) is not SqliteOutboxTargetRef:
+            return ExecutionResult(False, "atomic_target_execution_unavailable")
+        if type(approval_receipt) is not SignedApprovalReceipt:
+            return ExecutionResult(False, "approval_receipt_invalid")
+        if action != event.action:
+            return ExecutionResult(False, "action_mismatch")
+        if tool != event.tool:
+            return ExecutionResult(False, "tool_mismatch")
+        if session_id != event.session_id:
+            return ExecutionResult(False, "session_mismatch")
+        if not all(
+            isinstance(value, str) and value.strip()
+            for value in (event.target_ref, event.target_version, event.target_hash)
+        ) or event.expected_generation is None:
+            return ExecutionResult(False, "target_binding_incomplete")
+
+        target_identity = self.target_authority.identity(target_ref)
+        if target_identity is None:
+            return ExecutionResult(False, "target_ref_invalid")
+        if target_identity != event.target_ref:
+            return ExecutionResult(False, "target_ref_mismatch")
+        if not ApprovalAuthority.is_repository_pinned(self.approval_provider):
+            return ExecutionResult(False, "approval_authority_not_pinned")
+
+        if not self.channel._is_consumed(event):
+            try:
+                snapshot = self.target_authority.snapshot(action, target_ref)
+            except FileNotFoundError:
+                return ExecutionResult(False, "target_not_found")
+            except Exception as exc:  # noqa: BLE001
+                return ExecutionResult(
+                    False,
+                    f"target_snapshot_error:{type(exc).__name__}",
+                )
+            try:
+                self.target_authority.validate_approval(
+                    self.approval_provider,
+                    approval_receipt,
+                    event,
+                    payload,
+                )
+            except ApprovalAuthorityError as exc:
+                return ExecutionResult(False, exc.reason)
+            except Exception as exc:  # noqa: BLE001
+                return ExecutionResult(False, f"approval_preflight_error:{type(exc).__name__}")
+            valid, reason = self.channel.verify_and_consume(
+                event=event,
+                action=action,
+                tool=tool,
+                session_id=session_id,
+                payload=payload,
+                current_target_ref=target_identity,
+                current_target_version=snapshot.version,
+                current_target_hash=snapshot.content_hash,
+                current_expected_generation=snapshot.generation,
+                request_id=event.request_id,
+            )
+            # A concurrent invocation may consume this same channel event
+            # after our initial check. The target's SQLite transaction remains
+            # authoritative for signature replay and idempotent result checks.
+            if not valid and not (
+                reason == "already_used" and self.channel._is_consumed(event)
+            ):
+                return ExecutionResult(False, reason)
+
+        try:
+            outcome = self.target_authority.apply_approved_update(
+                authority=self.approval_provider,
+                receipt=approval_receipt,
+                event=event,
+                payload=payload,
+                target_ref=target_ref,
+            )
+        except Exception as exc:  # noqa: BLE001
+            error_code = getattr(exc, "sqlite_errorname", None)
+            if isinstance(error_code, str) and error_code:
+                return ExecutionResult(False, f"target_database_error:{error_code}")
+            return ExecutionResult(False, f"atomic_target_error:{type(exc).__name__}")
+        return ExecutionResult(outcome.executed, outcome.reason, outcome.payload)
+
     def execute(
         self,
         event: ConfirmationEvent,
@@ -180,7 +285,7 @@ class ExecutionBoundary:
         payload: Any,
         *,
         target_ref: Any | None = None,
-        approval_receipt: ApprovalReceipt | None = None,
+        approval_receipt: ApprovalReceipt | SignedApprovalReceipt | None = None,
     ) -> ExecutionResult:
         if not isinstance(event, ConfirmationEvent) or not self.channel._owns_event(event):
             return ExecutionResult(False, "unissued_confirmation")
@@ -200,6 +305,19 @@ class ExecutionBoundary:
             if target_ref is None:
                 return ExecutionResult(False, "target_ref_required")
             return self._execute_sqlite_test_path(
+                event,
+                action,
+                tool,
+                session_id,
+                payload,
+                target_ref,
+                approval_receipt,
+            )
+
+        if target_is_bound and type(self.target_authority) is SqliteOutboxTargetProvider:
+            if target_ref is None:
+                return ExecutionResult(False, "target_ref_required")
+            return self._execute_sqlite_production_path(
                 event,
                 action,
                 tool,

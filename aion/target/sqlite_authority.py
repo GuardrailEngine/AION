@@ -76,6 +76,7 @@ class SqliteTargetProvider:
         self.database_path = str(requested_path.resolve(strict=False))
         descriptor = self._open_database_file(self.database_path, create=True)
         try:
+            os.fchmod(descriptor, 0o600)
             file_stat = os.fstat(descriptor)
             self.database_identity = file_stat.st_dev, file_stat.st_ino
         finally:
@@ -106,7 +107,7 @@ class SqliteTargetProvider:
         flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         if create:
             try:
-                return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+                return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError:
                 pass
         return os.open(path, flags)
@@ -136,6 +137,7 @@ class SqliteTargetProvider:
             file_stat = os.fstat(descriptor)
             if (file_stat.st_dev, file_stat.st_ino) != self.database_identity:
                 raise RuntimeError("target_database_identity_changed")
+            os.fchmod(descriptor, 0o600)
             connection = sqlite3.connect(
                 f"file:/proc/self/fd/{descriptor}?mode=rw",
                 timeout=10,

@@ -144,6 +144,7 @@ class ExecutionBoundary:
         if target_identity != event.target_ref:
             return ExecutionResult(False, "target_ref_mismatch")
 
+        replay_only = False
         event_was_consumed = self.channel._is_consumed(event)
         if not event_was_consumed:
             try:
@@ -171,6 +172,12 @@ class ExecutionBoundary:
                     # state check. Let the target transaction return its saved
                     # idempotent result; it still refuses a missing execution.
                     event_was_consumed = True
+                elif reason == "target_drift":
+                    # A same-request replay may see the committed target update
+                    # before the first invocation consumes this channel event.
+                    # Ask the target transaction to replay only an exact saved
+                    # result; it must not attempt a new update in this branch.
+                    replay_only = True
                 else:
                     return ExecutionResult(False, reason)
 
@@ -182,6 +189,7 @@ class ExecutionBoundary:
                 payload=payload,
                 target_ref=target_ref,
                 event_was_consumed=event_was_consumed,
+                replay_only=replay_only,
             )
         except Exception:  # noqa: BLE001
             return ExecutionResult(False, "atomic_target_execution_unavailable")

@@ -6,6 +6,7 @@ import os
 import shutil
 import sqlite3
 import stat
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -281,9 +282,117 @@ def test_concurrent_replay_is_idempotent_and_updates_only_once(stack):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: _execute(stack, request), range(2)))
 
-    assert all(result.executed for result in results)
+    assert all(result.executed for result in results), {
+        "thread_rejection_reasons": [result.reason for result in results]
+    }
     assert results[0].payload == results[1].payload
     assert _read_resource(stack["target"])[1] == 2
+    assert stack["handler_calls"] == []
+
+
+def test_concurrent_replay_after_commit_before_confirmation_consumption_is_idempotent(
+    stack, monkeypatch
+):
+    request = _request(stack, {"status": "approved"})
+    event = request[0]
+    target = stack["target"]
+    channel = stack["channel"]
+    first_commit_reached = threading.Event()
+    release_first = threading.Event()
+    drift_verified = threading.Event()
+    call_lock = threading.Lock()
+    result_lock = threading.Lock()
+    compare_calls = 0
+    comparison_modes = []
+    verification_reasons = []
+    thread_results = {}
+    original_compare = target.compare_and_update
+    original_verify = channel.verify
+
+    def controlled_compare(**kwargs):
+        nonlocal compare_calls
+        with call_lock:
+            compare_calls += 1
+            call_number = compare_calls
+            comparison_modes.append(kwargs.get("replay_only", False))
+        outcome = original_compare(**kwargs)
+        if call_number == 1:
+            first_commit_reached.set()
+            if not release_first.wait(timeout=15):
+                raise AssertionError("first target transaction was not released")
+        return outcome
+
+    def tracked_verify(**kwargs):
+        outcome = original_verify(**kwargs)
+        if kwargs.get("current_target_version") != event.target_version:
+            verification_reasons.append(outcome[1])
+            if outcome == (False, "target_drift"):
+                drift_verified.set()
+        return outcome
+
+    def run_named(label):
+        result = _execute(stack, request)
+        with result_lock:
+            thread_results[label] = result
+        return result
+
+    monkeypatch.setattr(target, "compare_and_update", controlled_compare)
+    monkeypatch.setattr(channel, "verify", tracked_verify)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(run_named, "first")
+        second_future = None
+        try:
+            assert first_commit_reached.wait(timeout=5), (
+                "first target transaction did not commit before the replay"
+            )
+            second_future = pool.submit(run_named, "second")
+            second_result = second_future.result(timeout=10)
+        finally:
+            release_first.set()
+        first_result = first_future.result(timeout=10)
+
+    assert drift_verified.is_set(), verification_reasons
+    assert verification_reasons == ["target_drift"]
+    assert comparison_modes == [False, True]
+    assert first_result.executed and second_result.executed, {
+        label: result.reason for label, result in thread_results.items()
+    }
+    assert first_result.payload == second_result.payload
+    assert _read_resource(target)[1] == 2
+    assert channel._is_consumed(event)
+    assert stack["handler_calls"] == []
+
+
+def test_target_drift_without_matching_execution_remains_rejected(stack, monkeypatch):
+    stale_request = _request(stack, {"status": "stale-request"})
+    winning_request = _request(stack, {"status": "winner"})
+    assert _execute(stack, winning_request).executed is True
+    assert stack["channel"]._is_consumed(stale_request[0]) is False
+
+    replay_modes = []
+    original_compare = stack["target"].compare_and_update
+
+    def record_replay_mode(**kwargs):
+        replay_modes.append(kwargs.get("replay_only", False))
+        return original_compare(**kwargs)
+
+    monkeypatch.setattr(stack["target"], "compare_and_update", record_replay_mode)
+    result = _execute(stack, stale_request)
+
+    assert replay_modes == [True]
+    assert result.executed is False
+    assert result.reason == "target_drift"
+    assert _read_resource(stack["target"])[1] == 2
+    assert stack["channel"]._is_consumed(stale_request[0]) is False
+    assert stack["approvals"].is_jti_unused(stale_request[1]) is True
+    connection = sqlite3.connect(stack["target"].database_path)
+    try:
+        assert connection.execute(
+            "SELECT count(*) FROM aion_executions"
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
     assert stack["handler_calls"] == []
 
 

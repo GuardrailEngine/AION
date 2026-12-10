@@ -350,8 +350,13 @@ class SqliteTargetProvider:
         target_ref: SqliteTargetRef,
         *,
         event_was_consumed: bool = False,
+        replay_only: bool = False,
     ) -> TargetExecutionResult:
-        """Verify approval and atomically update one resource row or no row."""
+        """Verify approval and atomically update one resource row or no row.
+
+        With ``replay_only=True``, return only an exact previously committed
+        result; an absent or nonmatching execution preserves ``target_drift``.
+        """
         try:
             self._require_test_environment()
         except RuntimeError:
@@ -394,12 +399,16 @@ class SqliteTargetProvider:
                     )
                 except ApprovalError as exc:
                     connection.execute("ROLLBACK")
+                    if replay_only:
+                        return TargetExecutionResult(False, "target_drift")
                     return TargetExecutionResult(False, exc.reason)
                 if (
                     previous["request_hash"] != request_hash
                     or previous["jti"] != receipt.jti
                 ):
                     connection.execute("ROLLBACK")
+                    if replay_only:
+                        return TargetExecutionResult(False, "target_drift")
                     return TargetExecutionResult(False, "request_id_conflict")
                 connection.execute("COMMIT")
                 return TargetExecutionResult(
@@ -408,6 +417,10 @@ class SqliteTargetProvider:
                     json.loads(previous["result_json"]),
                     replayed=True,
                 )
+
+            if replay_only:
+                connection.execute("ROLLBACK")
+                return TargetExecutionResult(False, "target_drift")
 
             if event_was_consumed:
                 connection.execute("ROLLBACK")

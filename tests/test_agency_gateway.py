@@ -10,6 +10,7 @@ from aion.agency.gateway import AgencyGateway
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel
 from aion.target.filesystem_authority import FileSystemTargetAuthority, TargetRef
+from tests.audit_support import new_audit_chain
 
 
 def _read_only_gate(request):
@@ -68,7 +69,7 @@ def test_missing_field_rejected():
 def test_action_flow_fails_closed_without_external_proof():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     gateway = AgencyGateway(channel, _delete_gate)
     payload = {"path": "file_A.txt"}
     decision = gateway.route({
@@ -87,7 +88,7 @@ def test_action_flow_fails_closed_without_external_proof():
 def test_payload_mutation_after_gate_rejected():
     channel = ConfirmationChannel()
     registry, calls = _make_registry()
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     gateway = AgencyGateway(channel, _delete_gate)
     decision = gateway.route({
         "action": "delete_file", "tool": "filesystem", "session_id": "s1",

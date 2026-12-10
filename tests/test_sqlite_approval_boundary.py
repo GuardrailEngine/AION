@@ -5,14 +5,17 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from aion.audit_chain import AuditChain
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
-from aion.execution.channel import ConfirmationChannel
+from aion.execution.durable_channel import SqliteConfirmationChannel
 from aion.execution.local_test_approval import (
     ApprovalError,
     LocalTestApprovalProvider,
@@ -67,7 +70,8 @@ def stack(tmp_path, monkeypatch):
     target = SqliteTargetProvider(tmp_path / "target.sqlite")
     _seed_resource(target)
     approvals = LocalTestApprovalProvider(tmp_path / "approval-jti.sqlite")
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     handler_calls = []
     registry.register("sqlite_target", lambda data: handler_calls.append(data))
@@ -76,9 +80,11 @@ def stack(tmp_path, monkeypatch):
         registry,
         target_authority=target,
         approval_provider=approvals,
+        audit_sink=audit_sink,
     )
     return {
         "approvals": approvals,
+        "audit_sink": audit_sink,
         "boundary": boundary,
         "channel": channel,
         "handler_calls": handler_calls,
@@ -276,9 +282,117 @@ def test_concurrent_replay_is_idempotent_and_updates_only_once(stack):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda _: _execute(stack, request), range(2)))
 
-    assert all(result.executed for result in results)
+    assert all(result.executed for result in results), {
+        "thread_rejection_reasons": [result.reason for result in results]
+    }
     assert results[0].payload == results[1].payload
     assert _read_resource(stack["target"])[1] == 2
+    assert stack["handler_calls"] == []
+
+
+def test_concurrent_replay_after_commit_before_confirmation_consumption_is_idempotent(
+    stack, monkeypatch
+):
+    request = _request(stack, {"status": "approved"})
+    event = request[0]
+    target = stack["target"]
+    channel = stack["channel"]
+    first_commit_reached = threading.Event()
+    release_first = threading.Event()
+    drift_verified = threading.Event()
+    call_lock = threading.Lock()
+    result_lock = threading.Lock()
+    compare_calls = 0
+    comparison_modes = []
+    verification_reasons = []
+    thread_results = {}
+    original_compare = target.compare_and_update
+    original_verify = channel.verify
+
+    def controlled_compare(**kwargs):
+        nonlocal compare_calls
+        with call_lock:
+            compare_calls += 1
+            call_number = compare_calls
+            comparison_modes.append(kwargs.get("replay_only", False))
+        outcome = original_compare(**kwargs)
+        if call_number == 1:
+            first_commit_reached.set()
+            if not release_first.wait(timeout=15):
+                raise AssertionError("first target transaction was not released")
+        return outcome
+
+    def tracked_verify(**kwargs):
+        outcome = original_verify(**kwargs)
+        if kwargs.get("current_target_version") != event.target_version:
+            verification_reasons.append(outcome[1])
+            if outcome == (False, "target_drift"):
+                drift_verified.set()
+        return outcome
+
+    def run_named(label):
+        result = _execute(stack, request)
+        with result_lock:
+            thread_results[label] = result
+        return result
+
+    monkeypatch.setattr(target, "compare_and_update", controlled_compare)
+    monkeypatch.setattr(channel, "verify", tracked_verify)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first_future = pool.submit(run_named, "first")
+        second_future = None
+        try:
+            assert first_commit_reached.wait(timeout=5), (
+                "first target transaction did not commit before the replay"
+            )
+            second_future = pool.submit(run_named, "second")
+            second_result = second_future.result(timeout=10)
+        finally:
+            release_first.set()
+        first_result = first_future.result(timeout=10)
+
+    assert drift_verified.is_set(), verification_reasons
+    assert verification_reasons == ["target_drift"]
+    assert comparison_modes == [False, True]
+    assert first_result.executed and second_result.executed, {
+        label: result.reason for label, result in thread_results.items()
+    }
+    assert first_result.payload == second_result.payload
+    assert _read_resource(target)[1] == 2
+    assert channel._is_consumed(event)
+    assert stack["handler_calls"] == []
+
+
+def test_target_drift_without_matching_execution_remains_rejected(stack, monkeypatch):
+    stale_request = _request(stack, {"status": "stale-request"})
+    winning_request = _request(stack, {"status": "winner"})
+    assert _execute(stack, winning_request).executed is True
+    assert stack["channel"]._is_consumed(stale_request[0]) is False
+
+    replay_modes = []
+    original_compare = stack["target"].compare_and_update
+
+    def record_replay_mode(**kwargs):
+        replay_modes.append(kwargs.get("replay_only", False))
+        return original_compare(**kwargs)
+
+    monkeypatch.setattr(stack["target"], "compare_and_update", record_replay_mode)
+    result = _execute(stack, stale_request)
+
+    assert replay_modes == [True]
+    assert result.executed is False
+    assert result.reason == "target_drift"
+    assert _read_resource(stack["target"])[1] == 2
+    assert stack["channel"]._is_consumed(stale_request[0]) is False
+    assert stack["approvals"].is_jti_unused(stale_request[1]) is True
+    connection = sqlite3.connect(stack["target"].database_path)
+    try:
+        assert connection.execute(
+            "SELECT count(*) FROM aion_executions"
+        ).fetchone()[0] == 1
+    finally:
+        connection.close()
     assert stack["handler_calls"] == []
 
 
@@ -297,6 +411,7 @@ def test_sqlite_target_without_real_or_test_approval_remains_closed(stack):
         stack["channel"],
         stack["boundary"].registry,
         target_authority=stack["target"],
+        audit_sink=stack["audit_sink"],
     )
 
     result = boundary.execute(
@@ -320,7 +435,8 @@ def test_approval_and_target_providers_cannot_share_the_same_database(tmp_path, 
     target = SqliteTargetProvider(tmp_path / "shared.sqlite")
     _seed_resource(target)
     approvals = LocalTestApprovalProvider(tmp_path / "shared.sqlite")
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     registry.register("sqlite_target", lambda payload: None)
     ref = target.ref("resource-1")
@@ -338,7 +454,7 @@ def test_approval_and_target_providers_cannot_share_the_same_database(tmp_path, 
     )
     receipt = approvals.issue_test_approval(event, payload)
     result = ExecutionBoundary(
-        channel, registry, target, approvals
+        channel, registry, target, approvals, audit_sink=audit_sink
     ).execute(
         event,
         SqliteTargetProvider.ACTION,
@@ -796,7 +912,8 @@ def test_hard_link_between_target_and_approval_store_is_detected(tmp_path, monke
     approvals = LocalTestApprovalProvider(hard_link)
     assert target.database_identity == approvals.store_identity
 
-    channel = ConfirmationChannel()
+    channel = SqliteConfirmationChannel(tmp_path / "confirmations.sqlite")
+    audit_sink = AuditChain(tmp_path / "audit.sqlite")
     registry = ToolRegistry()
     registry.register("sqlite_target", lambda payload: None)
     ref = target.ref("resource-1")
@@ -814,7 +931,11 @@ def test_hard_link_between_target_and_approval_store_is_detected(tmp_path, monke
     )
     receipt = approvals.issue_test_approval(event, payload)
     result = ExecutionBoundary(
-        channel, registry, target_authority=target, approval_provider=approvals
+        channel,
+        registry,
+        target_authority=target,
+        approval_provider=approvals,
+        audit_sink=audit_sink,
     ).execute(
         event,
         SqliteTargetProvider.ACTION,
@@ -992,8 +1113,14 @@ def test_descriptor_binding_rejects_swap_during_sqlite_connect(
         nonlocal connect_calls
         database_string = os.fspath(database)
         if database_string.startswith("file:/proc/self/fd/"):
-            connect_calls += 1
-            if connect_calls == race_connection:
+            descriptor = int(database_string.split("/proc/self/fd/", 1)[1].split("?", 1)[0])
+            file_stat = os.fstat(descriptor)
+            if (file_stat.st_dev, file_stat.st_ino) == target.database_identity:
+                connect_calls += 1
+            if connect_calls == race_connection and (
+                file_stat.st_dev,
+                file_stat.st_ino,
+            ) == target.database_identity:
                 os.replace(target_path, parked_path)
                 os.replace(replacement_path, target_path)
                 try:
@@ -1053,6 +1180,7 @@ def test_copied_database_rejects_original_receipt_without_effect(stack, tmp_path
         stack["boundary"].registry,
         target_authority=clone,
         approval_provider=stack["approvals"],
+        audit_sink=stack["audit_sink"],
     )
     result = clone_boundary.execute(
         event,
@@ -1077,3 +1205,73 @@ def test_copied_database_rejects_original_receipt_without_effect(stack, tmp_path
             assert connection.execute(
                 "SELECT count(*) FROM aion_used_jti"
             ).fetchone()[0] == 0
+
+
+def test_legacy_sqlite_files_create_and_reopen_owner_only(tmp_path, monkeypatch):
+    monkeypatch.setenv("AION_ENV", "test")
+    target_path = str((tmp_path / "legacy-target.sqlite").resolve())
+    approval_path = str((tmp_path / "legacy-approval.sqlite").resolve())
+    real_open = os.open
+    creation_observations = {}
+
+    def observe_open(path, flags, *args, **kwargs):
+        descriptor = real_open(path, flags, *args, **kwargs)
+        canonical = os.path.realpath(os.fspath(path))
+        if canonical in {target_path, approval_path} and flags & os.O_CREAT:
+            mode_argument = args[0] if args else kwargs.get("mode")
+            creation_observations[canonical] = (
+                bool(flags & os.O_EXCL),
+                mode_argument,
+                stat.S_IMODE(os.fstat(descriptor).st_mode),
+            )
+        return descriptor
+
+    monkeypatch.setattr(os, "open", observe_open)
+    real_connect = sqlite3.connect
+    modes_at_connect = []
+
+    def observe_connect(database, *args, **kwargs):
+        database_value = os.fspath(database)
+        if database_value.startswith("file:/proc/self/fd/"):
+            descriptor = int(
+                database_value.split("/proc/self/fd/", 1)[1].split("?", 1)[0]
+            )
+            opened_path = os.path.realpath(f"/proc/self/fd/{descriptor}")
+            assert opened_path in {target_path, approval_path}
+            modes_at_connect.append(
+                (opened_path, stat.S_IMODE(os.fstat(descriptor).st_mode))
+            )
+        else:
+            raise AssertionError("file-backed SQLite must use its verified descriptor")
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", observe_connect)
+    previous_umask = os.umask(0o022)
+    try:
+        target = SqliteTargetProvider(target_path)
+        approvals = LocalTestApprovalProvider(approval_path)
+    finally:
+        os.umask(previous_umask)
+    assert target.database_path == target_path
+
+    assert creation_observations == {
+        target_path: (True, 0o600, 0o600),
+        approval_path: (True, 0o600, 0o600),
+    }
+    assert stat.S_IMODE(os.stat(target_path).st_mode) == 0o600
+    assert stat.S_IMODE(os.stat(approval_path).st_mode) == 0o600
+
+    os.chmod(target_path, 0o644)
+    os.chmod(approval_path, 0o644)
+    reopened_target = SqliteTargetProvider(target_path)
+    reopened_approvals = LocalTestApprovalProvider(approval_path)
+    try:
+        assert reopened_target.database_id == target.database_id
+        assert stat.S_IMODE(os.stat(target_path).st_mode) == 0o600
+        assert stat.S_IMODE(os.stat(approval_path).st_mode) == 0o600
+        assert len(modes_at_connect) >= 4
+        assert {path for path, _ in modes_at_connect} == {target_path, approval_path}
+        assert all(mode == 0o600 for _, mode in modes_at_connect)
+    finally:
+        reopened_approvals.close()
+        approvals.close()

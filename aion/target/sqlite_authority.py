@@ -76,6 +76,7 @@ class SqliteTargetProvider:
         self.database_path = str(requested_path.resolve(strict=False))
         descriptor = self._open_database_file(self.database_path, create=True)
         try:
+            os.fchmod(descriptor, 0o600)
             file_stat = os.fstat(descriptor)
             self.database_identity = file_stat.st_dev, file_stat.st_ino
         finally:
@@ -106,7 +107,7 @@ class SqliteTargetProvider:
         flags = os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
         if create:
             try:
-                return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o666)
+                return os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
             except FileExistsError:
                 pass
         return os.open(path, flags)
@@ -136,6 +137,7 @@ class SqliteTargetProvider:
             file_stat = os.fstat(descriptor)
             if (file_stat.st_dev, file_stat.st_ino) != self.database_identity:
                 raise RuntimeError("target_database_identity_changed")
+            os.fchmod(descriptor, 0o600)
             connection = sqlite3.connect(
                 f"file:/proc/self/fd/{descriptor}?mode=rw",
                 timeout=10,
@@ -348,8 +350,13 @@ class SqliteTargetProvider:
         target_ref: SqliteTargetRef,
         *,
         event_was_consumed: bool = False,
+        replay_only: bool = False,
     ) -> TargetExecutionResult:
-        """Verify approval and atomically update one resource row or no row."""
+        """Verify approval and atomically update one resource row or no row.
+
+        With ``replay_only=True``, return only an exact previously committed
+        result; an absent or nonmatching execution preserves ``target_drift``.
+        """
         try:
             self._require_test_environment()
         except RuntimeError:
@@ -392,12 +399,16 @@ class SqliteTargetProvider:
                     )
                 except ApprovalError as exc:
                     connection.execute("ROLLBACK")
+                    if replay_only:
+                        return TargetExecutionResult(False, "target_drift")
                     return TargetExecutionResult(False, exc.reason)
                 if (
                     previous["request_hash"] != request_hash
                     or previous["jti"] != receipt.jti
                 ):
                     connection.execute("ROLLBACK")
+                    if replay_only:
+                        return TargetExecutionResult(False, "target_drift")
                     return TargetExecutionResult(False, "request_id_conflict")
                 connection.execute("COMMIT")
                 return TargetExecutionResult(
@@ -406,6 +417,10 @@ class SqliteTargetProvider:
                     json.loads(previous["result_json"]),
                     replayed=True,
                 )
+
+            if replay_only:
+                connection.execute("ROLLBACK")
+                return TargetExecutionResult(False, "target_drift")
 
             if event_was_consumed:
                 connection.execute("ROLLBACK")

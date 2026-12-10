@@ -9,6 +9,7 @@ import pytest
 
 from aion.execution.boundary import ExecutionBoundary, ToolRegistry
 from aion.execution.channel import ConfirmationChannel, hash_payload
+from tests.audit_support import new_audit_chain
 
 
 def _start_two_consumers_together() -> threading.Barrier:
@@ -49,7 +50,7 @@ def test_rejected_concurrent_consumer_cannot_execute_tool():
         return "executed"
 
     registry.register("tool", tool)
-    boundary = ExecutionBoundary(channel, registry)
+    boundary = ExecutionBoundary(channel, registry, audit_sink=new_audit_chain())
     event = channel.issue("action", "tool", "s1", payload={"x": 1})
     start_barrier = _start_two_consumers_together()
 

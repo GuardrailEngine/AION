@@ -4,6 +4,7 @@ from aion.execution.channel import (
     ConfirmationEvent,
     hash_payload,
 )
+from aion.execution.durable_channel import SqliteConfirmationChannel
 from aion.execution.local_test_approval import (
     ApprovalError,
     ApprovalReceipt,
@@ -16,5 +17,6 @@ __all__ = [
     "ConfirmationChannel",
     "ConfirmationEvent",
     "LocalTestApprovalProvider",
+    "SqliteConfirmationChannel",
     "hash_payload",
 ]

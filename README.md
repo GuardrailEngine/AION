@@ -2,11 +2,47 @@
 
 Safety decision system with a scoped confirmation channel.
 
-[![AION Tests](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml/badge.svg)](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml)
+[![AION CI status: tests and coverage gate](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml/badge.svg?branch=security%2Flocal-test-approval-sqlite)](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml?query=branch%3Asecurity%2Flocal-test-approval-sqlite)
+[![Latest release](https://img.shields.io/github/v/release/GuardrailEngine/AION?label=latest%20release)](https://github.com/GuardrailEngine/AION/releases/latest)
+
+**v0.2.0 verification snapshot (2026-12-09):** 265 passed, 1 skipped; configured `aion/*` coverage was 90%. This is a dated result from the v0.2.0 verification run, not a live numeric badge or a current-branch test count. See the [recorded v0.2.0 verification evidence](PROPOSED_RELEASE_NOTES_v0.2.0.md#verification-performed).
 
 ## What it is
 
 AION separates proposal from policy decision and tool dispatch. The gateway can issue a channel-scoped `ConfirmationEvent`; that event records request context but is not evidence that an external user approved the action.
+
+## Why trust AION? We list what we DON'T do
+
+Trust should come from inspectable boundaries and explicit limits, not broad promises. The live CI badge above tracks the repository workflow, which runs the test suite and enforces its configured coverage gate. The dated v0.2.0 numbers are linked above rather than presented as live metrics.
+
+- A confirmation event does **not** prove a person's identity, intent, or external approval. The local test approval provider is test-only; the signed path uses an owner-controlled key.
+- AION does **not** include a live broker adapter or managed outbox worker. A caller must operate the worker and provide a publisher that handles durable acknowledgements and request-ID deduplication.
+- AION does **not** externally anchor its audit chain. Hash links detect the tested record/head inconsistencies, but a privileged actor able to rewrite the complete database and stored head can defeat local-only evidence.
+- AION does **not** claim general production readiness. The demonstrated execution scope is narrow, single-host, file-backed SQLite reference code; platform and deployment validation remain limited.
+- No user-count or revenue claim is made here.
+
+### Comparison: AION's documented boundary vs a hypothetical fail-open pattern
+
+This is a narrow design comparison, not a claim about every AI agent or product. Other AI products and deployments vary; “fail-open” below describes a hypothetical execution pattern only.
+
+| Situation | AION's documented execution boundary | Hypothetical fail-open tool-execution pattern |
+|---|---|---|
+| Trusted external approval is unavailable | The default boundary refuses execution; a channel event alone is not approval. | Could allow a tool call to proceed without verified approval if the design does not block on that failure. |
+| Audit attempt cannot be durably stored before execution | Fails closed before target mutation when the required audit sink cannot store the attempt. | Could continue execution despite missing audit evidence. |
+| Audit chain is already inconsistent | The audit append path verifies before extending and refuses a broken chain. | Could append or continue without first verifying the existing record chain. |
+| What this establishes | Evidence for the specific documented and tested SQLite paths—not a universal guarantee. | A comparison point for one possible design—not a description of all “normal AI agents.” |
+
+## Runnable proof examples
+
+These self-checking examples use synthetic data and temporary, file-backed SQLite databases. Run them from the repository root; see [examples/README.md](examples/README.md) for details:
+
+```sh
+python examples/outbox_duplicate_handling.py
+python examples/durable_confirmation_recovery.py
+python examples/audit_tamper_fails_closed.py
+```
+
+The outbox example demonstrates retry and receiver deduplication after a simulated lost acknowledgement; it is not a live broker or end-to-end signed-approval flow. The confirmation example recovers and consumes an event in a fresh subprocess, simulating a process restart but not forcing an OS crash or power loss. The audit example demonstrates that a test-database tamper is detected and that append is refused; it does not provide an external audit anchor or resistance to a privileged full-database rewrite.
 
 ## Repository identity and license
 

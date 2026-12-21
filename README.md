@@ -8,6 +8,17 @@ Safety decision system with a scoped confirmation channel.
 
 AION separates proposal from policy decision and tool dispatch. The gateway can issue a channel-scoped `ConfirmationEvent`; that event records request context but is not evidence that an external user approved the action.
 
+## Security, operations, and evidence records
+
+These registers document repository-backed evidence and distinguish it from unverified deployment or operational claims.
+
+- [Risk register](AION_RISK_REGISTER.md)
+- [Asset and secret inventory](AION_ASSET_INVENTORY.md)
+- [Supply chain and CI](AION_SUPPLY_CHAIN_AND_CI.md)
+- [Agent boundaries](AION_AGENT_BOUNDARIES.md)
+- [Observability and incident response](AION_OBSERVABILITY_AND_RESPONSE.md)
+- [Test register](AION_TEST_REGISTER.md)
+
 ## Current execution status
 
 The default `ExecutionBoundary` remains fail-closed. Unbound actions without a trusted approval verifier return `external_approval_unavailable`. Filesystem and other generic target-bound requests return `atomic_target_execution_unavailable`; a filesystem snapshot is not atomic with a handler call. Unsupported requests never invoke a registered tool handler.

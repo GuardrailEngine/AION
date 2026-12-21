@@ -60,6 +60,21 @@ The targets were run separately in Makefile CI order. Every command exited **0**
 
 To keep generated files outside the repository, the run set `PYTHONDONTWRITEBYTECODE=1`, `PYTEST_ADDOPTS=-p no:cacheprovider`, and directed coverage, Ruff cache and temporary test files to the temporary run directory. The raw logs are outside the repository and are not committed.
 
+## GitHub Actions verification (R02)
+
+**Observed:** 2026-12-21 13:47:08 UTC on PR revision `359e2b0c9b8bfa32792b31c545a3740153ce58de`. These checks belong to that revision, not to the later documentation commit that adds this record.
+
+| Event | Workflow run | Check | Status | Completed (UTC) |
+|---|---|---|---|---|
+| `push` | [AION Tests run 50814351741](https://github.com/GuardrailEngine/AION/actions/runs/50814351741) | `test (3.12)` | Success | 13:46:11 |
+| `push` | [AION Tests run 50814351741](https://github.com/GuardrailEngine/AION/actions/runs/50814351741) | `test (3.11)` | Success | 13:46:13 |
+| `push` | [AION Tests run 50814351741](https://github.com/GuardrailEngine/AION/actions/runs/50814351741) | `test (3.10)` | Success | 13:46:29 |
+| `pull_request` | [AION Tests run 50814357143](https://github.com/GuardrailEngine/AION/actions/runs/50814357143) | `test (3.12)` | Success | 13:46:08 |
+| `pull_request` | [AION Tests run 50814357143](https://github.com/GuardrailEngine/AION/actions/runs/50814357143) | `test (3.10)` | Success | 13:46:15 |
+| `pull_request` | [AION Tests run 50814357143](https://github.com/GuardrailEngine/AION/actions/runs/50814357143) | `test (3.11)` | Success | 13:46:22 |
+
+The `push` workflow run was updated at **13:46:30 UTC**; the `pull_request` run was updated at **13:46:22 UTC**. Separately, the commit-status endpoint returned state **`pending`** with **zero published status contexts** at observation time. That endpoint has no published statuses; it is distinct from the six successful GitHub Actions check runs above and does not make every GitHub status channel green.
+
 ## Historical results recorded in repository files
 
 These are earlier repository-recorded results, separate from the current R01 execution above. The repository does not identify a responsible test owner for these historical records.

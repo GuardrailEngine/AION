@@ -1,12 +1,34 @@
 # AION
-
-Safety decision system with a scoped confirmation channel.
+AION is a fail-closed, scoped execution-boundary reference implementation for developers building AI-agent systems.
+Its narrow SQLite path binds supported updates to specific request and state-generation context, and refuses unsupported or unverifiable execution; a channel event alone is not evidence of human approval.
 
 [![AION Tests](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml/badge.svg)](https://github.com/GuardrailEngine/AION/actions/workflows/aion-tests.yml)
+
+## Quick Start
+
+Install the declared development dependencies and run the repository checks:
+
+```sh
+python -m pip install -r requirements.txt
+make ci
+```
+
+This verifies the reference implementation; it does not start a production service.
 
 ## What it is
 
 AION separates proposal from policy decision and tool dispatch. The gateway can issue a channel-scoped `ConfirmationEvent`; that event records request context but is not evidence that an external user approved the action.
+
+## Security, operations, and evidence records
+
+These registers document repository-backed evidence and distinguish it from unverified deployment or operational claims.
+
+- [Risk register](AION_RISK_REGISTER.md)
+- [Test register](AION_TEST_REGISTER.md), including the dated local run tied to the recorded commit
+- [Supply chain and CI](AION_SUPPLY_CHAIN_AND_CI.md)
+- [Asset and secret inventory](AION_ASSET_INVENTORY.md)
+- [Agent boundaries](AION_AGENT_BOUNDARIES.md)
+- [Observability and incident response](AION_OBSERVABILITY_AND_RESPONSE.md)
 
 ## Current execution status
 
@@ -31,6 +53,22 @@ For the behavior exercised by tests, see `tests/test_sqlite_approval_boundary.py
 ## Core adapter
 
 `aion.agency.real_gate_adapter` passes the canonical `aion_core.Request` and related Core objects through unchanged. It rejects dictionary-shaped substitutes rather than fabricating a Core request.
+
+## Citation
+
+If you use AION, cite the published v0.2.0 release:
+
+```bibtex
+@software{guardrailengine_aion_v0_2_0,
+  author = {{GuardrailEngine}},
+  title = {{AION: Fail-Closed Execution Boundary and Scoped Confirmation Channel}},
+  version = {v0.2.0},
+  year = {2026},
+  url = {https://github.com/GuardrailEngine/AION/releases/tag/v0.2.0}
+}
+```
+
+For a different code snapshot, cite its exact commit SHA.
 
 ## Development checks
 

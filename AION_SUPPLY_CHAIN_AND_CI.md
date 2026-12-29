@@ -1,6 +1,6 @@
 # AION Supply Chain and CI
 
-This document records the dependency and CI controls visible in the current AION repository. It describes checked-in configuration, not external GitHub settings or an uninspected deployment. Unknown registry configuration, merge rules, ownership, and current-run results are marked as unknown rather than assumed.
+This document records the dependency and CI controls visible in the current AION repository, plus explicitly sourced point-in-time GitHub settings. The repository ruleset observation below was verified on 2026-12-21; it can change independently of a commit and does not generalize beyond `main`. Unknown registry configuration, ruleset ownership/review cadence, and results for future commits remain unknown rather than assumed.
 
 ## Dependencies and declared sources
 
@@ -37,7 +37,7 @@ Configuration: [`.github/workflows/aion-tests.yml`](.github/workflows/aion-tests
 
 The local [`Makefile`](Makefile) defines `make ci` as `test`, `coverage`, `lint`, and `security`; it runs the corresponding pytest, coverage, Ruff, and Bandit checks. The GitHub workflow runs those checks on its Python matrix and includes the pip installation/setup steps.
 
-The workflow is configured to run for pull requests, but repository files do **not** establish that its status is required before merge. Branch protection/ruleset settings, required reviewers, and who may change those settings are external to this checkout and remain **TBD / unverified**. The workflow does not declare a job/workflow `permissions:` block; effective token permissions depend on repository or organization settings and are not established here.
+The workflow is configured to run for pull requests. GitHub settings verified externally on 2026-12-21 show active repository Ruleset `30129689` applied only to `refs/heads/main`: PRs are required; GitHub Actions contexts `test (3.10)`, `test (3.11)`, and `test (3.12)` are required; force-push and branch deletion are blocked; bypass actors are none. No approving review is required (`required_approving_review_count: 0`), and PR branches are not required to be up to date. This is a point-in-time observation, not a durable guarantee; no protection is established for other refs. The ruleset owner and review cadence remain TBD. The latest AION Tests workflow on the then-current main commit [`1559510`](https://github.com/GuardrailEngine/AION/commit/1559510d94740d178f22646ea3e5c8edf7239a33) completed successfully for all three contexts on 2026-12-21 ([workflow run](https://github.com/GuardrailEngine/AION/actions/runs/50822601055)); that result applies only to the cited commit. The workflow does not declare a job/workflow `permissions:` block; effective token permissions depend on repository settings and are not established here.
 
 ## Tests and security checks
 
@@ -48,7 +48,7 @@ The repository's configured automated checks are:
 3. Ruff linting on the listed package, Core entry, and tests.
 4. Bandit static analysis at low-and-above severity (`-ll`) over the listed Python paths.
 
-These are the checks configured in the workflow; this document does not claim they were run during its preparation. The README records a **dated v0.2.0 verification snapshot** from 2026-12-09: 265 passed, 1 skipped, and 90% configured coverage for `aion/*`. The README explicitly says those figures are not current-branch test results. The v0.2.0 release notes also record a historical successful `make ci`; neither historical record substitutes for a fresh run on a specific candidate/commit.
+These are the checks configured in the workflow. The successful GitHub Actions run on main described above applies only to its cited commit, not future runs. The README records a **dated v0.2.0 verification snapshot** from 2026-12-09: 265 passed, 1 skipped, and 90% configured coverage for `aion/*`. The README explicitly says those figures are not current-branch test results. The v0.2.0 release notes also record a historical successful `make ci`; neither historical v0.2.0 record substitutes for a run on a later candidate/commit.
 
 AION is a Python repository. No CMake/C++ build configuration, CTest, or C/C++ sanitizer job was found in the checkout; these are not configured CI checks here. The workflow contains Bandit source scanning, but no dependency-vulnerability scanner such as `pip-audit` or Safety is configured. No dependency license review, CodeQL workflow, or automated SBOM generation is present in the checked-in CI configuration.
 
@@ -62,7 +62,7 @@ The following remain open documentation or control gaps based on the repository 
 - **Action pinning:** GitHub Actions use `v4`/`v5` tags rather than immutable commit SHAs.
 - **Runner reproducibility:** `ubuntu-latest` is a moving runner label; the exact image used for a run is not pinned here.
 - **SBOM and attestations:** no SBOM or build/release provenance attestation workflow is present in the checkout.
-- **Merge enforcement:** PR-triggered CI is present, but required status checks and branch rules are not verified.
+- **Merge enforcement:** Ruleset `30129689` was verified as active for `main` only on 2026-12-21 (details above); its owner and periodic review cadence remain TBD, settings may change, and no protection is established for other refs.
 - **Ownership:** no named owner for dependency updates, CI maintenance, security triage, or merge-rule administration is identified in these files.
 
 See [AION_RISK_REGISTER.md](AION_RISK_REGISTER.md) for tracked supply-chain and CI risks, and [AION_ASSET_INVENTORY.md](AION_ASSET_INVENTORY.md) for the wider repository inventory.

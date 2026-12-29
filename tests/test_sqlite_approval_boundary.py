@@ -315,6 +315,26 @@ def test_sqlite_target_without_real_or_test_approval_remains_closed(stack):
     assert stack["handler_calls"] == []
 
 
+def test_failed_sqlite_approval_ledger_refuses_without_target_side_effects(stack):
+    request = _request(stack, {"status": "approved"})
+    event = request[0]
+    original_row = _read_resource(stack["target"])
+
+    with sqlite3.connect(stack["approvals"].store_path) as connection:
+        connection.execute("DROP TABLE issued_jti")
+
+    result = _execute(stack, request)
+
+    assert result.executed is False
+    assert result.reason == "atomic_target_execution_unavailable"
+    assert _read_resource(stack["target"]) == original_row
+    with sqlite3.connect(stack["target"].database_path) as connection:
+        assert connection.execute("SELECT count(*) FROM aion_used_jti").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM aion_executions").fetchone()[0] == 0
+    assert stack["channel"]._is_consumed(event) is False
+    assert stack["handler_calls"] == []
+
+
 def test_approval_and_target_providers_cannot_share_the_same_database(tmp_path, monkeypatch):
     monkeypatch.setenv("AION_ENV", "test")
     target = SqliteTargetProvider(tmp_path / "shared.sqlite")

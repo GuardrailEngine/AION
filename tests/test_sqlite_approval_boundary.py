@@ -702,6 +702,118 @@ def test_sql_failure_after_jti_consumption_rolls_back_target_and_execution(stack
     assert stack["channel"]._is_consumed(event) is False
 
 
+def test_sqlite_full_after_approval_consumption_rolls_back_target(stack, monkeypatch):
+    target = stack["target"]
+    approvals = stack["approvals"]
+    connection = sqlite3.connect(target.database_path)
+    try:
+        page_size = connection.execute("PRAGMA page_size").fetchone()[0]
+        page_limit = connection.execute("PRAGMA page_count").fetchone()[0]
+    finally:
+        connection.close()
+
+    original_row = _read_resource(target)
+    value_size = (page_limit + 1) * page_size
+    assert value_size <= 2_000_000
+    event, receipt, payload, target_ref = _request(stack, "x" * value_size)
+    sqlite_errors = []
+    applied_page_limits = []
+
+    class RecordingConnection:
+        def __init__(self, connection):
+            self._connection = connection
+
+        def execute(self, statement, parameters=()):
+            try:
+                return self._connection.execute(statement, parameters)
+            except sqlite3.Error as exc:
+                sqlite_errors.append(
+                    (
+                        statement,
+                        exc,
+                        self._connection.in_transaction,
+                    )
+                )
+                raise
+
+        def __getattr__(self, name):
+            return getattr(self._connection, name)
+
+    original_connect = target._connect
+
+    def connect_with_page_limit():
+        connection = original_connect()
+        try:
+            effective_limit = connection.execute(
+                f"PRAGMA max_page_count = {page_limit}"
+            ).fetchone()[0]
+        except Exception:
+            connection.close()
+            raise
+        applied_page_limits.append(effective_limit)
+        return RecordingConnection(connection)
+
+    monkeypatch.setattr(target, "_connect", connect_with_page_limit)
+    result = _execute(stack, (event, receipt, payload, target_ref))
+
+    approvals.close()
+    target_connection = sqlite3.connect(target.database_path)
+    try:
+        reopened_row = target_connection.execute(
+            "SELECT generation, version, value_json, content_hash "
+            "FROM aion_resources WHERE resource_id = ?",
+            (target_ref.resource_id,),
+        ).fetchone()
+        used_jti_count = target_connection.execute(
+            "SELECT count(*) FROM aion_used_jti"
+        ).fetchone()[0]
+        execution_count = target_connection.execute(
+            "SELECT count(*) FROM aion_executions"
+        ).fetchone()[0]
+        reopened_page_count = target_connection.execute(
+            "PRAGMA page_count"
+        ).fetchone()[0]
+    finally:
+        target_connection.close()
+
+    approval_connection = sqlite3.connect(approvals.store_path)
+    try:
+        jti_state = approval_connection.execute(
+            "SELECT request_id, consumed FROM issued_jti WHERE jti = ?",
+            (receipt.jti,),
+        ).fetchone()
+    finally:
+        approval_connection.close()
+
+    assert result.executed is False
+    assert result.reason == "atomic_target_execution_unavailable"
+    assert applied_page_limits and all(
+        limit == page_limit for limit in applied_page_limits
+    )
+    assert len(sqlite_errors) == 1
+    failing_statement, error, in_transaction = sqlite_errors[0]
+    assert isinstance(error, sqlite3.OperationalError)
+    error_code = getattr(error, "sqlite_errorcode", None)
+    error_name = getattr(error, "sqlite_errorname", None)
+    if error_code is None:
+        # Python 3.10 does not expose SQLite error-code attributes.
+        assert error_name is None
+    else:
+        assert error_code == sqlite3.SQLITE_FULL
+        assert error_name == "SQLITE_FULL"
+    assert failing_statement.lstrip().upper().startswith("UPDATE AION_RESOURCES")
+    assert in_transaction is True
+    assert str(error) == "database or disk is full"
+    assert reopened_row == original_row
+    assert used_jti_count == 0
+    assert execution_count == 0
+    assert reopened_page_count <= page_limit
+    assert os.path.getsize(target.database_path) <= page_limit * page_size
+    assert jti_state == (event.request_id, 1)
+    assert stack["channel"]._is_consumed(event) is False
+    assert stack["handler_calls"] == []
+
+
 def test_consumed_confirmation_without_execution_record_has_no_effect(stack):
     request = _request(stack, {"status": "approved"})
     event, receipt, payload, _ = request
